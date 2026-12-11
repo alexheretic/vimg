@@ -1,3 +1,6 @@
+# v0.2.1
+* Update dependencies.
+
 # v0.2.0
 * Use svt-av1 to encode avifs instead of aom-av1, speeds up encoding.
 * By default use svt-av1 preset 6 for multi-frame avifs.
