@@ -56,7 +56,6 @@ pub struct Extract {
 impl Extract {
     pub fn run(&self) -> anyhow::Result<ExtractData> {
         let Self {
-            number,
             ignore_start,
             ignore_end,
             threads,
@@ -93,15 +92,10 @@ impl Extract {
             .num_threads(*threads)
             .build()?
             .install(|| {
-                let out_templates = (0..*number)
+                let out_templates = self
+                    .capture_templates(video_duration_s, duration_s)
                     .into_par_iter()
-                    .map(|n| {
-                        let interval = duration_s / *number as f32;
-                        let start_s = ignore_start.to_secs(video_duration_s)
-                            + interval * 0.5
-                            + interval * n as f32;
-                        let start_s = start_s.min(video_duration_s - self.capture_time.seconds);
-                        let out_template = self.out_template(start_s, duration_s);
+                    .map(|(start_s, out_template)| {
                         self.capture(start_s, &out_template)?;
                         Ok(out_template)
                     })
@@ -118,6 +112,26 @@ impl Extract {
 
     pub fn capture_frames(&self) -> u32 {
         self.capture_frames.unwrap_or(1)
+    }
+
+    fn capture_templates(&self, video_duration_s: f32, duration_s: f32) -> Vec<(f32, OutTemplate)> {
+        let interval = duration_s / self.number as f32;
+        let index_w = self.number.to_string().len();
+        let mut previous_second = None;
+        (0..self.number)
+            .map(|n| {
+                let start_s = self.ignore_start.to_secs(video_duration_s)
+                    + interval * 0.5
+                    + interval * n as f32;
+                let start_s = start_s.min(video_duration_s - self.capture_time.seconds);
+                let mut template = self.out_template(start_s, duration_s);
+                if previous_second == Some(template.seconds) {
+                    template.suffix = format!("-c{:0index_w$}", n + 1);
+                }
+                previous_second = Some(template.seconds);
+                (start_s, template)
+            })
+            .collect()
     }
 
     fn out_template(&self, start_s: f32, duration_s: f32) -> OutTemplate {
@@ -217,7 +231,7 @@ pub struct ExtractData {
     pub warnings: Vec<String>,
 }
 
-/// "prefix-Ss-F.bmp" template.
+/// "prefix-Ss-F.bmp" template (or "prefix-Ss-cN-F.bmp" for repeated seconds).
 ///
 /// S = seconds. Constant for a given template.
 /// F = frames using a ffmpeg/printf `%0nd` style.
@@ -227,6 +241,7 @@ pub struct OutTemplate {
     pub seconds: u32,
     second_w: usize,
     frame_w: usize,
+    suffix: String,
 }
 
 impl OutTemplate {
@@ -243,6 +258,7 @@ impl OutTemplate {
             seconds,
             second_w,
             frame_w,
+            suffix: String::new(),
         }
     }
 
@@ -253,8 +269,9 @@ impl OutTemplate {
             seconds,
             second_w,
             frame_w,
+            suffix,
         } = self;
-        format!("{prefix}-{seconds:0second_w$}s-{f:0frame_w$}.bmp")
+        format!("{prefix}-{seconds:0second_w$}s{suffix}-{f:0frame_w$}.bmp")
     }
 }
 
@@ -265,7 +282,33 @@ impl fmt::Display for OutTemplate {
             seconds,
             second_w,
             frame_w,
+            suffix,
         } = self;
-        write!(f, "{prefix}-{seconds:0second_w$}s-%0{frame_w}d.bmp")
+        write!(f, "{prefix}-{seconds:0second_w$}s{suffix}-%0{frame_w}d.bmp")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn repeated_capture_seconds_have_distinct_filenames() {
+        let extract = Extract::parse_from(["extract", "-n4", "-t200ms", "fixture.mkv"]);
+        let templates = extract.capture_templates(2.0, 2.0);
+        let filenames: Vec<_> = templates.iter().map(|(_, t)| t.with_frame(1)).collect();
+        assert_eq!(
+            filenames,
+            [
+                "fixture-0s-1.bmp",
+                "fixture-0s-c2-1.bmp",
+                "fixture-1s-1.bmp",
+                "fixture-1s-c4-1.bmp",
+            ]
+        );
+        for (_, t) in templates {
+            assert_eq!(t.to_string().replace("%01d", "1"), t.with_frame(1));
+        }
     }
 }
